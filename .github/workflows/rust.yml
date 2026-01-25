@@ -49,16 +49,22 @@ jobs:
       id: artifact-path
       run: |
         if [ "${{ matrix.rust_target }}" != "" ]; then
-          echo "path=target/${{ matrix.rust_target }}/release/${{ matrix.artifact_name }}" >> $GITHUB_OUTPUT
+          echo "binary_path=target/${{ matrix.rust_target }}/release/xloge" >> $GITHUB_OUTPUT
+          echo "artifact_name=${{ matrix.artifact_name }}" >> $GITHUB_OUTPUT
         else
-          echo "path=target/release/${{ matrix.artifact_name }}" >> $GITHUB_OUTPUT
+          echo "binary_path=target/release/xloge" >> $GITHUB_OUTPUT
+          echo "artifact_name=${{ matrix.artifact_name }}" >> $GITHUB_OUTPUT
         fi
-    
+
+    - name: Rename binary for artifact
+      run: |
+        cp ${{ steps.artifact-path.outputs.binary_path }} ${{ steps.artifact-path.outputs.artifact_name }}
+
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:
         name: ${{ matrix.asset_name }}
-        path: ${{ steps.artifact-path.outputs.path }}
+        path: ${{ steps.artifact-path.outputs.artifact_name }}
         retention-days: 5
     
     # Create GitHub release when a version tag is pushed
@@ -80,4 +86,4 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       with:
-        files: ${{ steps.artifact-path.outputs.path }}
+        files: ${{ steps.artifact-path.outputs.artifact_name }}
