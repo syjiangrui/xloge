@@ -16,6 +16,9 @@ clap = { version = "4.5", features = [
 thiserror = "1.0" # For defining custom error types
 log = "0.4" # For logging
 env_logger = "0.10" # For logging
+regex = "1.10" # For log filtering and timestamp parsing
+chrono = "0.4" # For timestamp parsing and comparison
+lazy_static = "1.4" # For static regex compilation
 
 [profile.release]
 lto = true        # 启用链接时优化
