@@ -50,14 +50,14 @@ jobs:
         
     - name: Prepare and compress binary
       run: |
-        # Copy the binary
-        cp ${{ steps.artifact-path.outputs.path }} ${{ matrix.asset_name }}
-        
+        # Copy the binary with generic name
+        cp ${{ steps.artifact-path.outputs.path }} xloge
+
         # Make it executable
-        chmod +x ${{ matrix.asset_name }}
-        
+        chmod +x xloge
+
         # Compress as tar.gz to preserve permissions
-        tar -czf ${{ matrix.asset_name }}.tar.gz ${{ matrix.asset_name }}
+        tar -czf ${{ matrix.asset_name }}.tar.gz xloge
     
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
