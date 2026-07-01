@@ -5,7 +5,6 @@ use chrono::NaiveDateTime;
 use clap::Parser;
 use flate2::read::DeflateDecoder; // Raw deflate decoder
 use glob::glob;
-use log; // Logging framework
 use regex::Regex;
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read, Write};
@@ -21,8 +20,8 @@ const MAGIC_COMPRESS_START1: u8 = 0x05; // Chunked + XOR + Raw Deflate
 const MAGIC_COMPRESS_START2: u8 = 0x07; // Needs ECDH/TEA + Raw Deflate
 const MAGIC_COMPRESS_NO_CRYPT_START: u8 = 0x09; // Raw Deflate
 
-const MAGIC_SYNC_ZSTD_START: u8 = 0x0A; // Needs ECDH/TEA + Zstd
-const MAGIC_SYNC_NO_CRYPT_ZSTD_START: u8 = 0x0B; // Zstd
+const MAGIC_SYNC_ZSTD_START: u8 = 0x0A; // Sync record in Zstd mode (raw payload)
+const MAGIC_SYNC_NO_CRYPT_ZSTD_START: u8 = 0x0B; // Sync record in Zstd mode (raw payload)
 const MAGIC_ASYNC_ZSTD_START: u8 = 0x0C; // Needs ECDH/TEA + Zstd
 const MAGIC_ASYNC_NO_CRYPT_ZSTD_START: u8 = 0x0D; // Zstd
 
@@ -409,10 +408,13 @@ fn decompress_data(
     seq: u16,
 ) -> Result<Vec<u8>, DecodeError> {
     match magic_start {
-        // No Compression
-        MAGIC_NO_COMPRESS_START | MAGIC_NO_COMPRESS_START1 | MAGIC_NO_COMPRESS_NO_CRYPT_START => {
-            Ok(data_ready.to_vec()) // Return owned vec
-        }
+        // No Compression. Mars sync records are written through CryptSyncLog, which stores the
+        // formatted log payload directly even when the configured compressor is zstd.
+        MAGIC_NO_COMPRESS_START
+        | MAGIC_NO_COMPRESS_START1
+        | MAGIC_NO_COMPRESS_NO_CRYPT_START
+        | MAGIC_SYNC_ZSTD_START
+        | MAGIC_SYNC_NO_CRYPT_ZSTD_START => Ok(data_ready.to_vec()),
         // Raw Deflate
         MAGIC_COMPRESS_START | MAGIC_COMPRESS_START1 | MAGIC_COMPRESS_NO_CRYPT_START => {
             if data_ready.is_empty() {
@@ -444,16 +446,46 @@ fn decompress_data(
                     .map_err(DecodeError::Decompression)
             }
         }
-        // Zstd (No Crypt)
-        MAGIC_ASYNC_NO_CRYPT_ZSTD_START | MAGIC_SYNC_NO_CRYPT_ZSTD_START => {
-            zstd::decode_all(data_ready).map_err(DecodeError::Decompression)
-        }
+        // Zstd (No Crypt). Mars async zstd records are flushed stream fragments, not always
+        // complete zstd frames, so accept decompressed bytes before a trailing UnexpectedEof.
+        MAGIC_ASYNC_NO_CRYPT_ZSTD_START => decompress_zstd_stream_fragment(data_ready),
         // Zstd (Encrypted)
-        MAGIC_SYNC_ZSTD_START | MAGIC_ASYNC_ZSTD_START => {
+        MAGIC_ASYNC_ZSTD_START => {
             log::warn!("Entry at offset {} (seq {}, magic {:#04x}) requires ECDH/TEA decryption (unsupported). Attempting ZSTD.", offset, seq, magic_start);
-            zstd::decode_all(data_ready).map_err(DecodeError::Decompression)
+            decompress_zstd_stream_fragment(data_ready)
         }
         _ => Err(DecodeError::UnsupportedFormat(magic_start)),
+    }
+}
+
+/// Decompresses zstd data emitted by Mars async appenders.
+///
+/// Mars uses ZSTD_e_flush for async records, so the bytes on disk can be a readable stream
+/// fragment without a final frame footer. The official Python decoder consumes the first readable
+/// chunk and does not require the frame to be finished; mirror that recovery behavior here.
+fn decompress_zstd_stream_fragment(data_ready: &[u8]) -> Result<Vec<u8>, DecodeError> {
+    if data_ready.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut decoder = zstd::stream::read::Decoder::new(Cursor::new(data_ready))
+        .map_err(DecodeError::Decompression)?;
+    let mut decompressed = Vec::with_capacity(data_ready.len() * 3);
+    let mut chunk = [0u8; 16 * 1024];
+
+    loop {
+        match decoder.read(&mut chunk) {
+            Ok(0) => return Ok(decompressed),
+            Ok(n) => decompressed.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && !decompressed.is_empty() => {
+                log::debug!(
+                    "Zstd stream fragment ended before frame footer; returning {} decoded bytes.",
+                    decompressed.len()
+                );
+                return Ok(decompressed);
+            }
+            Err(e) => return Err(DecodeError::Decompression(e)),
+        }
     }
 }
 
@@ -540,7 +572,9 @@ fn should_filter_entry(entry: &str, filter_tags: &[String]) -> bool {
 
     // Get the first line to check for tags
     let first_line = entry.lines().next().unwrap_or("");
-    filter_tags.iter().any(|tag| first_line.contains(&format!("[{}]", tag)))
+    filter_tags
+        .iter()
+        .any(|tag| first_line.contains(&format!("[{}]", tag)))
 }
 
 /// Processes a log file content and returns filtered entries
@@ -622,18 +656,19 @@ fn merge_log_files(
     }
 
     log::info!("Total entries with timestamps: {}", all_entries.len());
-    log::info!("Total entries without timestamps: {}", entries_without_timestamp.len());
+    log::info!(
+        "Total entries without timestamps: {}",
+        entries_without_timestamp.len()
+    );
     log::info!("Filtered out entries: {}", filtered_count);
     log::info!("Sorting by timestamp...");
 
     // Sort by timestamp
-    all_entries.sort_by(|a, b| {
-        match (a.timestamp, b.timestamp) {
-            (Some(ta), Some(tb)) => ta.cmp(&tb),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        }
+    all_entries.sort_by(|a, b| match (a.timestamp, b.timestamp) {
+        (Some(ta), Some(tb)) => ta.cmp(&tb),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
     });
 
     // Write output
@@ -660,7 +695,11 @@ fn filter_log_file(
     output_path: &Path,
     filter_tags: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    log::info!("Filtering {} -> {}", input_path.display(), output_path.display());
+    log::info!(
+        "Filtering {} -> {}",
+        input_path.display(),
+        output_path.display()
+    );
 
     let content = fs::read_to_string(input_path)?;
     let entries = process_log_content(&content, filter_tags);
@@ -759,7 +798,7 @@ fn parse_file(input_path: &Path, output_path: &Path) -> Result<(), DecodeError> 
     } // End while loop
 
     // --- Write Output ---
-    if out_buffer.is_empty() && initial_offset == 0 && buffer.len() > 0 {
+    if out_buffer.is_empty() && initial_offset == 0 && !buffer.is_empty() {
         log::warn!(
             "Processing completed, but no log content was successfully decoded for: {}",
             input_path.display()
@@ -813,12 +852,13 @@ fn process_single_file(
 ) {
     match parse_file(input, output) {
         Ok(_) => {
-            if clean && input.extension().map_or(false, |e| e == "xlog") {
+            if clean && input.extension().is_some_and(|e| e == "xlog") {
                 log::info!("Cleaning up original xlog file: {}", input.display());
                 if let Err(e) = fs::remove_file(input) {
                     log::error!("Failed to delete {}: {}", input.display(), e);
                     if first_error.is_none() {
-                        *first_error = Some(format!("Failed to delete {}: {}", input.display(), e).into());
+                        *first_error =
+                            Some(format!("Failed to delete {}: {}", input.display(), e).into());
                     }
                 } else {
                     log::info!("Deleted: {}", input.display());
@@ -880,7 +920,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("No .log files found to merge".into());
         }
 
-        let output_path = cli.output.clone().unwrap_or_else(|| PathBuf::from("merged.log"));
+        let output_path = cli
+            .output
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("merged.log"));
 
         if let Err(e) = merge_log_files(&log_files, &output_path, &cli.filter_tags) {
             log::error!("Merge failed: {}", e);
@@ -894,14 +937,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !cli.filter_tags.is_empty() {
         match (cli.input.as_ref(), cli.output.as_ref()) {
             (Some(input), Some(output)) => {
-                if input.is_file() && input.extension().map_or(false, |e| e == "log") {
+                if input.is_file() && input.extension().is_some_and(|e| e == "log") {
                     return filter_log_file(input, output, &cli.filter_tags);
                 } else {
                     return Err("Filter mode requires a .log input file".into());
                 }
             }
             (Some(input), None) => {
-                if input.is_file() && input.extension().map_or(false, |e| e == "log") {
+                if input.is_file() && input.extension().is_some_and(|e| e == "log") {
                     let mut output = input.clone();
                     let stem = output.file_stem().unwrap().to_str().unwrap();
                     output.set_file_name(format!("{}_filtered.log", stem));
@@ -989,14 +1032,12 @@ fn collect_log_files(cli: &Cli) -> Result<Vec<PathBuf>, Box<dyn std::error::Erro
                 // Collect all .log files in directory
                 let pattern = input.join("*.log");
                 let pattern_str = pattern.to_str().ok_or("Invalid directory path")?;
-                for entry in glob(pattern_str)? {
-                    if let Ok(path) = entry {
-                        if path.is_file() {
-                            log_files.push(path);
-                        }
+                for path in (glob(pattern_str)?).flatten() {
+                    if path.is_file() {
+                        log_files.push(path);
                     }
                 }
-            } else if input.is_file() && input.extension().map_or(false, |e| e == "log") {
+            } else if input.is_file() && input.extension().is_some_and(|e| e == "log") {
                 log_files.push(input.clone());
             } else {
                 return Err("Input must be a directory or .log file for merge mode".into());
@@ -1007,11 +1048,9 @@ fn collect_log_files(cli: &Cli) -> Result<Vec<PathBuf>, Box<dyn std::error::Erro
             let current_dir = std::env::current_dir()?;
             let pattern = current_dir.join("*.log");
             let pattern_str = pattern.to_str().ok_or("Invalid directory path")?;
-            for entry in glob(pattern_str)? {
-                if let Ok(path) = entry {
-                    if path.is_file() {
-                        log_files.push(path);
-                    }
+            for path in (glob(pattern_str)?).flatten() {
+                if path.is_file() {
+                    log_files.push(path);
                 }
             }
         }
@@ -1019,4 +1058,123 @@ fn collect_log_files(cli: &Cli) -> Result<Vec<PathBuf>, Box<dyn std::error::Erro
 
     log_files.sort();
     Ok(log_files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_entry(magic_start: u8, seq: u16, data: &[u8]) -> Vec<u8> {
+        let crypt_key_len = get_crypt_key_len(magic_start).unwrap();
+        let mut entry = Vec::with_capacity(1 + 2 + 1 + 1 + 4 + crypt_key_len + data.len() + 1);
+
+        entry.push(magic_start);
+        entry.extend_from_slice(&seq.to_le_bytes());
+        entry.push(12);
+        entry.push(12);
+        entry.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        entry.resize(entry.len() + crypt_key_len, 0);
+        entry.extend_from_slice(data);
+        entry.push(MAGIC_END);
+
+        entry
+    }
+
+    fn zstd_flush_fragment(data: &[u8]) -> Vec<u8> {
+        use zstd::stream::raw::{Encoder, InBuffer, Operation, OutBuffer};
+
+        let mut encoder = Encoder::new(3).unwrap();
+        let mut input = InBuffer::around(data);
+        let mut compressed = Vec::new();
+
+        while input.pos() < input.src.len() {
+            let previous_pos = input.pos();
+            let mut chunk = Vec::with_capacity(zstd::zstd_safe::CCtx::out_size());
+            let mut output = OutBuffer::around(&mut chunk);
+
+            encoder.run(&mut input, &mut output).unwrap();
+            compressed.extend_from_slice(output.as_slice());
+
+            if input.pos() == previous_pos && output.as_slice().is_empty() {
+                panic!("zstd encoder made no progress");
+            }
+        }
+
+        loop {
+            let mut chunk = Vec::with_capacity(zstd::zstd_safe::CCtx::out_size());
+            let mut output = OutBuffer::around(&mut chunk);
+            let remaining = encoder.flush(&mut output).unwrap();
+
+            compressed.extend_from_slice(output.as_slice());
+
+            if remaining == 0 {
+                break;
+            }
+        }
+
+        compressed
+    }
+
+    #[test]
+    fn sync_zstd_records_are_raw_payloads() {
+        let payload = b"[I][2026-01-17 +8.0 22:43:08.591][tag] sync zstd raw\n";
+
+        for magic_start in [MAGIC_SYNC_ZSTD_START, MAGIC_SYNC_NO_CRYPT_ZSTD_START] {
+            let decoded = decompress_data(payload, magic_start, 0, 0).unwrap();
+            assert_eq!(decoded, payload);
+        }
+    }
+
+    #[test]
+    fn async_zstd_complete_frame_decompresses() {
+        let payload = b"[I][2026-01-17 +8.0 22:43:08.591][tag] async zstd complete\n";
+        let compressed = zstd::encode_all(&payload[..], 3).unwrap();
+
+        let decoded = decompress_data(&compressed, MAGIC_ASYNC_NO_CRYPT_ZSTD_START, 0, 1).unwrap();
+
+        assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    fn async_zstd_flush_fragment_decompresses_before_frame_footer() {
+        let payload = b"[I][2026-01-17 +8.0 22:43:08.591][tag] async zstd fragment\n";
+        let compressed = zstd_flush_fragment(payload);
+
+        assert!(zstd::decode_all(&compressed[..]).is_err());
+
+        let decoded = decompress_data(&compressed, MAGIC_ASYNC_NO_CRYPT_ZSTD_START, 0, 1).unwrap();
+
+        assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    fn decode_single_entry_handles_sync_and_async_zstd_records() {
+        let sync_payload = b"sync zstd payload\n";
+        let async_payload = b"async zstd payload\n";
+        let async_compressed = zstd_flush_fragment(async_payload);
+
+        let mut buffer = build_entry(MAGIC_SYNC_NO_CRYPT_ZSTD_START, 0, sync_payload);
+        buffer.extend_from_slice(&build_entry(
+            MAGIC_ASYNC_NO_CRYPT_ZSTD_START,
+            1,
+            &async_compressed,
+        ));
+
+        let mut out_buffer = Vec::new();
+        let mut last_seq = 0;
+
+        let next_offset = decode_single_entry(&buffer, 0, &mut out_buffer, &mut last_seq).unwrap();
+        assert_eq!(
+            next_offset,
+            build_entry(MAGIC_SYNC_NO_CRYPT_ZSTD_START, 0, sync_payload).len()
+        );
+
+        let final_offset =
+            decode_single_entry(&buffer, next_offset, &mut out_buffer, &mut last_seq).unwrap();
+        assert_eq!(final_offset, buffer.len());
+        assert_eq!(
+            out_buffer,
+            [sync_payload.as_slice(), async_payload.as_slice()].concat()
+        );
+    }
 }

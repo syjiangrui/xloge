@@ -34,10 +34,10 @@ XLogE 支持多种日志格式类型：
 | 0x07 | ECDH/TEA + Raw Deflate 压缩 (部分支持) |
 | 0x08 | 无压缩无加密 |
 | 0x09 | 仅 Raw Deflate 压缩 |
-| 0x0A | ECDH/TEA + Zstd 压缩 (部分支持) |
-| 0x0B | 仅 Zstd 压缩 |
-| 0x0C | ECDH/TEA + Zstd 压缩 (异步) (部分支持) |
-| 0x0D | 仅 Zstd 压缩 (异步) |
+| 0x0A | Zstd 模式同步记录，原始载荷 |
+| 0x0B | Zstd 模式同步记录，原始载荷无加密 |
+| 0x0C | ECDH/TEA + Zstd 压缩异步流 (部分支持) |
+| 0x0D | Zstd 压缩异步流，无加密 |
 
 ## 安装
 
