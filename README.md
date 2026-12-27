@@ -23,14 +23,10 @@ App 使用 cpui 构建，直接链接根包的 `xloge` 库。App 与命令行共
 
 ### GitHub Releases
 
-推送 `v*` 标签后，GitHub Actions 会为 Apple Silicon 和 Intel 分别构建 CLI 和 App。两个架构都通过校验后，四个压缩包会发布到同一个 Release。
+从 `v0.0.4` 起，macOS 仅发布 Apple Silicon（arm64）版本。推送 `v*` 标签后，GitHub Actions 会构建并校验以下两个文件，再上传到同一个 Release。
 
-| Mac 类型 | 命令行工具 | macOS App |
-| --- | --- | --- |
-| Apple Silicon | `xloge-macos-arm64.tar.gz` | `xloge-app-macos-arm64.zip` |
-| Intel | `xloge-macos-x64.tar.gz` | `xloge-app-macos-x64.zip` |
-
-本地交叉打包时，先用 `rustup target add x86_64-apple-darwin` 安装 Intel 目标，再运行 `CARGO_BUILD_TARGET=x86_64-apple-darwin ./app/package.sh`。产物位于 `target/x86_64-apple-darwin/release/`。Apple Silicon 对应的目标是 `aarch64-apple-darwin`。
+- 命令行工具 `xloge-macos-arm64.tar.gz`
+- macOS App `xloge-app-macos-arm64.zip`
 
 ## 功能特性
 

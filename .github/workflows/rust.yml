@@ -16,24 +16,13 @@ permissions:
 
 jobs:
   build:
-    name: Build macOS CLI and App (${{ matrix.arch }})
+    name: Build macOS CLI and App (arm64)
     if: github.event_name == 'push' || startsWith(inputs.tag, 'v')
     runs-on: macos-26
-    strategy:
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-            macho: arm64
-          - arch: x64
-            target: x86_64-apple-darwin
-            macho: x86_64
     env:
       CARGO_TERM_COLOR: always
-      CARGO_BUILD_TARGET: ${{ matrix.target }}
+      CARGO_BUILD_TARGET: aarch64-apple-darwin
       RUSTUP_TOOLCHAIN: stable
-      ARCH: ${{ matrix.arch }}
-      MACHO_ARCH: ${{ matrix.macho }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,17 +37,17 @@ jobs:
           ./app/package.sh
 
           out="target/$CARGO_BUILD_TARGET/release"
-          lipo "$out/xloge" -verify_arch "$MACHO_ARCH"
-          lipo "$out/xloge.app/Contents/MacOS/xloge" -verify_arch "$MACHO_ARCH"
+          lipo "$out/xloge" -verify_arch arm64
+          lipo "$out/xloge.app/Contents/MacOS/xloge" -verify_arch arm64
 
           mkdir -p dist
-          tar -czf "dist/xloge-macos-$ARCH.tar.gz" -C "$out" xloge
-          cp "$out/xloge-macos.zip" "dist/xloge-app-macos-$ARCH.zip"
+          tar -czf "dist/xloge-macos-arm64.tar.gz" -C "$out" xloge
+          cp "$out/xloge-macos.zip" "dist/xloge-app-macos-arm64.zip"
 
       - name: Upload release archives
         uses: actions/upload-artifact@v7
         with:
-          name: xloge-macos-${{ matrix.arch }}
+          name: xloge-macos-arm64
           path: dist/
           if-no-files-found: error
           compression-level: 0
@@ -73,8 +62,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: xloge-macos-*
-          merge-multiple: true
+          name: xloge-macos-arm64
           path: dist
 
       - uses: softprops/action-gh-release@v3
@@ -85,7 +73,5 @@ jobs:
           prerelease: false
           fail_on_unmatched_files: true
           files: |
-            dist/xloge-macos-x64.tar.gz
             dist/xloge-macos-arm64.tar.gz
-            dist/xloge-app-macos-x64.zip
             dist/xloge-app-macos-arm64.zip
