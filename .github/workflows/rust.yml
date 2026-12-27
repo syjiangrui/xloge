@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to rebuild (e.g. v0.0.4)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -11,6 +17,7 @@ permissions:
 jobs:
   build:
     name: Build macOS CLI and App (${{ matrix.arch }})
+    if: github.event_name == 'push' || startsWith(inputs.tag, 'v')
     runs-on: macos-26
     strategy:
       matrix:
@@ -29,6 +36,8 @@ jobs:
       MACHO_ARCH: ${{ matrix.macho }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
 
       - name: Install Rust target
         run: rustup toolchain install stable --profile minimal --target "$CARGO_BUILD_TARGET"
@@ -39,8 +48,8 @@ jobs:
           ./app/package.sh
 
           out="target/$CARGO_BUILD_TARGET/release"
-          lipo -verify_arch "$MACHO_ARCH" "$out/xloge"
-          lipo -verify_arch "$MACHO_ARCH" "$out/xloge.app/Contents/MacOS/xloge"
+          lipo "$out/xloge" -verify_arch "$MACHO_ARCH"
+          lipo "$out/xloge.app/Contents/MacOS/xloge" -verify_arch "$MACHO_ARCH"
 
           mkdir -p dist
           tar -czf "dist/xloge-macos-$ARCH.tar.gz" -C "$out" xloge
@@ -70,7 +79,8 @@ jobs:
 
       - uses: softprops/action-gh-release@v3
         with:
-          name: Release ${{ github.ref_name }}
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: Release ${{ inputs.tag || github.ref_name }}
           draft: false
           prerelease: false
           fail_on_unmatched_files: true
