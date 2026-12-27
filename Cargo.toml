@@ -1,6 +1,10 @@
+[workspace]
+members = ["app"]
+resolver = "2"
+
 [package]
 name = "xloge"
-version = "0.1.0"
+version = "0.0.4"
 edition = "2021"
 authors = ["Reik Jiang"]
 description = "A utility for decoding WeChat .xlog files"
@@ -24,3 +28,6 @@ lazy_static = "1.4" # For static regex compilation
 lto = true        # 启用链接时优化
 opt-level = 3     # 最大优化级别
 codegen-units = 1 # 较少的代码生成单元以提高优化
+
+[profile.dev.package.cpui]
+opt-level = 2

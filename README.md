@@ -2,6 +2,36 @@
 
 XLogE 是一个用 Rust 编写的工具，用于解析和解码 XLog 格式的日志文件。这些日志文件通常经过各种编码和压缩方式处理，XLogE 支持多种编码和压缩格式的解码。
 
+## macOS App
+
+在 macOS 13 或更高版本上安装 Rust 1.89+ 和 Xcode 命令行工具，在仓库根目录运行：
+
+```sh
+./app/package.sh
+open target/release/xloge.app
+```
+
+脚本为当前 Mac 架构生成 `target/release/xloge.app` 和 `target/release/xloge-macos.zip`，默认使用本地 ad hoc 签名，未公证。可以用 `XLOGE_SIGN_IDENTITY` 指定签名身份。开发时可用 `cargo run -p xloge-app --release` 启动，运行 `cargo test --workspace` 测试整个工作区。
+
+将一个 ZIP 或文件夹拖入窗口，也可以点击按钮选择。App 在临时副本中递归解码，保留目录结构和其他普通文件，只删除已经完整转换的 `.xlog` 副本。遇到同名 `.log` 时会保留两份原文件并显示详情。拖入的源文件保持不变。
+
+将结果文件夹拖到桌面或 Finder 中，或点击“另存到…”指定新名称和位置。请在点击“处理下一份”或退出前完成保存，临时结果会随之清理。
+
+支持未加密的 Stored 和 Deflate ZIP，最多 10 万个条目、解压后最多 8 GiB。ZIP 中的越界路径和符号链接会被拒绝，普通文件夹中的符号链接会跳过。
+
+App 使用 cpui 构建，直接链接根包的 `xloge` 库。App 与命令行共用 `src/lib.rs` 中的 `xloge::decode`，运行 App 无需安装命令行工具。
+
+### GitHub Releases
+
+推送 `v*` 标签后，GitHub Actions 会为 Apple Silicon 和 Intel 分别构建 CLI 和 App。两个架构都通过校验后，四个压缩包会发布到同一个 Release。
+
+| Mac 类型 | 命令行工具 | macOS App |
+| --- | --- | --- |
+| Apple Silicon | `xloge-macos-arm64.tar.gz` | `xloge-app-macos-arm64.zip` |
+| Intel | `xloge-macos-x64.tar.gz` | `xloge-app-macos-x64.zip` |
+
+本地交叉打包时，先用 `rustup target add x86_64-apple-darwin` 安装 Intel 目标，再运行 `CARGO_BUILD_TARGET=x86_64-apple-darwin ./app/package.sh`。产物位于 `target/x86_64-apple-darwin/release/`。Apple Silicon 对应的目标是 `aarch64-apple-darwin`。
+
 ## 功能特性
 
 - **XLog 解码支持**：
